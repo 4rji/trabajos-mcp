@@ -1,0 +1,8 @@
+[Unit]
+Description=Visible job application browser in the XFCE session
+PartOf=graphical-session.target
+ConditionEnvironment=DISPLAY
+
+[Service]
+ExecStart=%h/job-agent/bin/browser
+UMask=0077

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+umask 077
+profile="${JOB_AGENT_BROWSER_PROFILE:-$HOME/.local/share/job-agent/chromium}"
+mkdir -p "$profile/Default"
+if [ ! -e "$profile/Default/Preferences" ]; then
+    (set -C; printf '%s\n' '{"credentials_enable_service":false,"profile":{"password_manager_enabled":false},"autofill":{"credit_card_enabled":false}}' > "$profile/Default/Preferences")
+fi
+if [ -z "${DISPLAY:-}" ]; then echo "Sign in to the XFCE desktop first." >&2; exit 1; fi
+exec /usr/bin/chromium --user-data-dir="$profile" --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --password-store=gnome-libsecret --disable-sync --no-first-run --no-default-browser-check about:blank

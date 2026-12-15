@@ -1,0 +1,10 @@
+[Unit]
+Description=Search Indeed and configured company career portals
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/job-agent/worker.py
+WorkingDirectory=%h/job-agent
+Environment=PATH=/home/nala/.nvm/versions/node/v26.14.0/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+TimeoutStartSec=90min

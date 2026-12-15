@@ -1,0 +1,7 @@
+#!/bin/bash
+set -e
+
+cd /home/nala/job-agent
+
+bin/activate
+bin/node-runtime test/browser-smoke.mjs

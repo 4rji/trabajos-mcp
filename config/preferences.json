@@ -1,0 +1,51 @@
+{
+  "roles": [
+    "Cybersecurity Analyst",
+    "Product Security Engineer",
+    "Firmware / Embedded Security Engineer",
+    "Vulnerability Researcher",
+    "Penetration Tester",
+    "Security Researcher",
+    "Network Security Engineer",
+    "Threat Researcher",
+    "Security Solutions Engineer",
+    "Cybersecurity Sales Engineer",
+    "Technical Security Consultant"
+  ],
+  "location": "United States",
+  "work_modes": [
+    "Remote",
+    "Hybrid",
+    "On-site"
+  ],
+  "relocation": true,
+  "frequent_travel": true,
+  "languages": [
+    "Spanish",
+    "English"
+  ],
+  "levels": [
+    "Entry-level",
+    "Intermediate"
+  ],
+  "senior_minimum_fit": 80,
+  "salary_minimum_usd": null,
+  "priority_employers": [
+    "SpaceX",
+    "Starlink",
+    "cybersecurity vendors",
+    "technology companies",
+    "security research organizations"
+  ],
+  "recent_days": 7,
+  "indeed": true,
+  "boards": {
+    "spacex": "SpaceX / Starlink",
+    "cloudflare": "Cloudflare"
+  },
+  "resume_directory": "~/job-agent/resumes",
+  "resume_file": "",
+  "workable_boards": {
+    "trailofbits": "Trail of Bits"
+  }
+}

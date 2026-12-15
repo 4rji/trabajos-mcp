@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekday job search at 09:00 America/Chicago
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:00:00 America/Chicago
+Persistent=true
+Unit=job-agent-search.service
+
+[Install]
+WantedBy=timers.target

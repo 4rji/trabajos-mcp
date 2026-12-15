@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+root=$(dirname "$(dirname "$(realpath "$0")")")
+cd "$root"
+exec codex --sandbox read-only --disable shell_tool --disable unified_exec --disable apps --disable plugins -c "mcp_servers.playwright.command=\"$root/bin/mcp-readonly\"" -c 'mcp_servers.playwright.args=[]' -c 'mcp_servers.playwright.enabled_tools=["browser_snapshot"]' "$@"

@@ -1,0 +1,9 @@
+{
+  "name": "job-application-agent",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@playwright/mcp": "0.0.86",
+    "playwright": "1.66.0-alpha-2026-11-18"
+  }
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+if command -v node >/dev/null; then exec node "$@"; fi
+exec /home/nala/.nvm/versions/node/v26.14.0/bin/node "$@"

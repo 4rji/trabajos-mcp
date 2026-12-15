@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run as root on the Debian VM.
+set -eu
+if [ "$(id -u)" != 0 ]; then echo 'Run as root on the VM console.' >&2; exit 1; fi
+apt-get update
+apt-get install -y chromium chromium-sandbox xfce4 xrdp xorgxrdp xauth dbus-user-session gnome-keyring libpam-gnome-keyring libsecret-1-0 poppler-utils ssl-cert
+install -d -m 755 /etc/chromium/policies/managed
+root=$(dirname "$(dirname "$(realpath "$0")")")
+install -m 644 "$root/config/chromium-policy.json" /etc/chromium/policies/managed/job-agent.json
+adduser xrdp ssl-cert
+# Require TLS for password-based remote login. Preserve other server options.
+if ! grep -qx 'security_layer=tls' /etc/xrdp/xrdp.ini; then
+    cp -an /etc/xrdp/xrdp.ini /etc/xrdp/xrdp.ini.before-job-agent
+    sed -i 's/^security_layer=.*/security_layer=tls/' /etc/xrdp/xrdp.ini
+fi
+runuser -u xrdp -- test -r /etc/xrdp/key.pem
+systemctl enable --now xrdp-sesman.service xrdp.service
+systemctl restart xrdp.service
+loginctl enable-linger nala
+systemctl is-active xrdp.service xrdp-sesman.service
+openssl x509 -in /etc/xrdp/cert.pem -noout -fingerprint -sha256

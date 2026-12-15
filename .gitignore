@@ -1,0 +1,24 @@
+# Personal résumés and application records
+resumes/
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.bak
+
+# Browser sessions and Playwright output
+chromium/
+job-agent-mcp/
+.playwright-mcp/
+
+# Machine-local configuration and credentials
+/.agents/
+/.aws/
+/.codex/
+.env
+.env.*
+
+# Installed dependencies and generated Python files
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+*.pyo

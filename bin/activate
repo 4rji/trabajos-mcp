@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+root=$(dirname "$(dirname "$(realpath "$0")")")
+if [ "$(id -un)" != nala ]; then echo 'Run as nala in the VM session.' >&2; exit 1; fi
+systemctl --user daemon-reload
+systemctl --user enable --now job-agent-dashboard.service job-agent-search.timer
+if command -v codex >/dev/null; then cli=$(command -v codex); else cli="$HOME/.nvm/versions/node/v26.14.0/bin/codex"; fi
+export PATH="$(dirname "$cli"):$PATH"
+"$cli" mcp add playwright -- "$root/bin/mcp-readonly"
+if [ -n "${DISPLAY:-}" ]; then "$root/bin/desktop-start"; fi
+systemctl --user list-timers job-agent-search.timer

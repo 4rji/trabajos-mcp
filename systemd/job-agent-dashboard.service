@@ -1,0 +1,13 @@
+[Unit]
+Description=Local job application review dashboard
+
+[Service]
+ExecStart=/usr/bin/python3 %h/job-agent/dashboard.py
+WorkingDirectory=%h/job-agent
+Environment=PATH=/home/nala/.nvm/versions/node/v26.14.0/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
