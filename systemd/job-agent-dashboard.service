@@ -1,5 +1,5 @@
 [Unit]
-Description=Local job application review dashboard
+Description=Local job discovery and tracking dashboard
 
 [Service]
 ExecStart=/usr/bin/python3 %h/job-agent/dashboard.py

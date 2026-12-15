@@ -45,6 +45,7 @@
   },
   "resume_directory": "~/job-agent/resumes",
   "resume_file": "",
+  "application_email": "",
   "workable_boards": {
     "trailofbits": "Trail of Bits"
   }

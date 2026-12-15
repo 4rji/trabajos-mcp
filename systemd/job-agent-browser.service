@@ -1,5 +1,5 @@
 [Unit]
-Description=Visible job application browser in the XFCE session
+Description=Indeed discovery browser in the XFCE session
 PartOf=graphical-session.target
 ConditionEnvironment=DISPLAY
 

@@ -1,5 +1,11 @@
 #!/bin/sh
 set -eu
+root=$(dirname "$(dirname "$(realpath "$0")")")
+if [ "$(uname -s)" = Darwin ]; then
+    launchctl kickstart "gui/$(id -u)/org.job-agent.browser"
+    exec "$root/bin/node-runtime" "$root/portal.mjs" --check
+fi
+if [ -z "${DISPLAY:-}" ]; then echo 'Abre una terminal dentro del escritorio remoto de XFCE.' >&2; exit 1; fi
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 systemctl --user import-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP
 systemctl --user daemon-reload
@@ -7,3 +13,4 @@ systemctl --user start job-agent-dashboard.service job-agent-browser.service
 if systemctl --user is-enabled --quiet job-agent-search.timer; then
     systemctl --user start job-agent-search.timer
 fi
+exec "$root/bin/node-runtime" "$root/portal.mjs" --check

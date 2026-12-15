@@ -8,7 +8,9 @@ import json
 import os
 import re
 import sqlite3
+import shutil
 import subprocess
+import sys
 import zipfile
 from xml.etree import ElementTree
 
@@ -17,6 +19,9 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('JOB_AGENT_DATA', Path.home() / '.local/share/job-agent'))
 DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
 DEFAULTS = json.loads((ROOT / 'config/preferences.json').read_text())
+
+
+STATUSES = ('New', 'Interested', 'Applied', 'Interview', 'Rejected', 'Accepted')
 
 
 def now():
@@ -51,7 +56,27 @@ def init():
             CREATE TABLE IF NOT EXISTS aliases (identity TEXT PRIMARY KEY, job INTEGER REFERENCES jobs);
             CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY,job INTEGER REFERENCES jobs,
               occurred TEXT NOT NULL,event TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS selected_jobs (
+              batch TEXT NOT NULL, job INTEGER NOT NULL REFERENCES jobs ON DELETE CASCADE,
+              result TEXT, PRIMARY KEY(batch, job)
+            );
         """)
+        # Serialize the additive migration across simultaneous worker/dashboard starts.
+        c.execute('BEGIN IMMEDIATE')
+        columns = {row['name'] for row in c.execute('PRAGMA table_info(jobs)')}
+        if 'status' not in columns:
+            c.execute("ALTER TABLE jobs ADD COLUMN status TEXT NOT NULL DEFAULT 'New'")
+            c.execute("""UPDATE jobs SET status=CASE
+                WHEN stage='Submitted' THEN 'Applied'
+                WHEN stage IN ('Preparing','Form review','Fill attempted','Paused','Approved for submission')
+                  OR id IN (SELECT job FROM selected_jobs) THEN 'Interested'
+                ELSE 'New' END""")
+        if 'expired' not in columns:
+            c.execute('ALTER TABLE jobs ADD COLUMN expired INTEGER NOT NULL DEFAULT 0')
+        if 'checked' not in columns:
+            c.execute('ALTER TABLE jobs ADD COLUMN checked TEXT')
+        if 'application_url' not in columns:
+            c.execute('ALTER TABLE jobs ADD COLUMN application_url TEXT')
         c.execute('INSERT OR IGNORE INTO settings VALUES (?,?)', ('preferences',json.dumps(DEFAULTS)))
 
 
@@ -86,8 +111,15 @@ def norm(value):
     return ' '.join(re.findall(r'[a-z0-9]+',value.lower()))
 
 
-def record(c, *, company, title, location, url, description, published='', source='Manual', identity=None):
-    url = clean_url(url)
+def record(c, *, company, title, location, url, description, published='', source='Manual', identity=None, application_url=None):
+    supplied_url=url.strip()
+    url = clean_url(supplied_url)
+    if source=='Manual' and not application_url and supplied_url!=url:
+        application_url=supplied_url
+    if application_url:
+        clean_url(application_url)  # Validate the destination while preserving its application parameters.
+        application_url = application_url.strip()
+    description = description[:50000]
     if not c.in_transaction:
         c.execute('BEGIN IMMEDIATE')
     if not company.strip() or not title.strip():
@@ -114,17 +146,36 @@ def record(c, *, company, title, location, url, description, published='', sourc
         jid = match[0]
         old = c.execute('SELECT * FROM jobs WHERE id=?',(jid,)).fetchone()
         prefer_official=source.startswith(('Greenhouse / ','Workable / ')) and old['source'] in ('Manual','Indeed')
-        if old['stage'] in ('Listed','Reviewed') and prefer_official:
-            c.execute('UPDATE jobs SET url=?,source=? WHERE id=?',(url,source,jid))
-        if old['stage'] in ('Listed','Reviewed') and (old['source']==source or prefer_official) and description and description != old['description']:
-            c.execute("UPDATE jobs SET description=?,published=?,assessment=NULL,resume_hash=NULL,stage='Listed',version=version+1 WHERE id=?", (description,published,jid))
+        if old['source']==source or prefer_official:
+            if prefer_official and (setting(c,'detail_pause') or {}).get('id')==jid:
+                save(c,'detail_pause',None)
+            if prefer_official or (identity and old['url'] != url):
+                c.execute('UPDATE jobs SET url=?,source=?,application_url=?,version=version+1 WHERE id=?',
+                          (url,source,application_url,jid))
+            elif application_url and application_url != old['application_url']:
+                c.execute('UPDATE jobs SET application_url=?,version=version+1 WHERE id=?',(application_url,jid))
+            if description and description != old['description']:
+                c.execute("""UPDATE jobs SET description=?,assessment=NULL,resume_hash=NULL,
+                             version=version+1 WHERE id=?""",(description,jid))
+            if published and published != old['published']:
+                c.execute('UPDATE jobs SET published=? WHERE id=?',(published,jid))
+            if old['expired'] and identity:
+                availability(c,jid,False)
     else:
-        jid = c.execute('INSERT INTO jobs(company,title,location,url,description,published,source,found) VALUES (?,?,?,?,?,?,?,?)',
-                        (company.strip(),title.strip(),location.strip(),url,description[:50000],published,source,now())).lastrowid
+        jid = c.execute("""INSERT INTO jobs(company,title,location,url,description,published,source,found,application_url)
+                           VALUES (?,?,?,?,?,?,?,?,?)""",
+                        (company.strip(),title.strip(),location.strip(),url,description,published,source,now(),application_url)).lastrowid
         event(c,jid,'Listing imported')
     for key in keys + ([fingerprint] if location else []):
         c.execute('INSERT OR IGNORE INTO aliases VALUES (?,?)',(key,jid))
     return jid
+
+
+def availability(c,jid,expired):
+    changed = c.execute('UPDATE jobs SET expired=?,version=version+1 WHERE id=? AND expired<>?',
+                        (expired,jid,expired)).rowcount
+    if changed:
+        event(c,jid,'Posting expired' if expired else 'Posting available again')
 
 
 def resume(prefs):
@@ -141,10 +192,18 @@ def resume(prefs):
     if len(raw) > 12_000_000:
         raise ValueError('Résumé exceeds 12 MB.')
     if path.suffix.lower() == '.pdf':
-        import shutil
-        if not shutil.which('pdftotext'):
+        if shutil.which('pdftotext'):
+            cmd=['pdftotext','-layout',str(path),'-']
+        elif sys.platform=='darwin':
+            script="""ObjC.import('PDFKit');
+function run(args) {
+    const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(args[0]));
+    return ObjC.unwrap(doc.string) || '';
+}"""
+            cmd=['/usr/bin/osascript','-l','JavaScript','-e',script,str(path)]
+        else:
             raise ValueError('PDF extraction requires poppler-utils. Plain text also works.')
-        text = subprocess.check_output(['pdftotext','-layout',str(path),'-'],timeout=30).decode()
+        text = subprocess.check_output(cmd,timeout=30).decode()
     elif path.suffix.lower() == '.docx':
         with zipfile.ZipFile(path) as z:
             if z.getinfo('word/document.xml').file_size > 4_000_000:
@@ -159,9 +218,11 @@ def resume(prefs):
 
 
 def validate(p):
-    if not isinstance(p,dict) or set(p) != set(DEFAULTS):
+    if not isinstance(p,dict) or (set(DEFAULTS)-{'application_email'}) - set(p):
         raise ValueError('Keep all preference keys shown in the editor.')
     for key,default in DEFAULTS.items():
+        if key=='application_email':
+            continue
         value=p[key]
         if key=='salary_minimum_usd':
             if value is not None and (type(value) is not int or value < 0):

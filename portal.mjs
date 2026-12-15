@@ -1,13 +1,35 @@
 import { chromium } from 'playwright';
 import { readFileSync } from 'node:fs';
-import { basename, extname } from 'node:path';
 import { homedir } from 'node:os';
-import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+
+// Only fixed recovery instructions are safe to pass through to the dashboard.
+class ReviewError extends Error {}
 
 export function endpoint() {
   const [port, path] = readFileSync((process.env.JOB_AGENT_BROWSER_PROFILE || homedir() + '/.local/share/job-agent/chromium') + '/DevToolsActivePort','utf8').trim().split('\n');
-  if (!/^\d+$/.test(port) || !/^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(path)) throw Error('Browser endpoint unavailable.');
+  if (!/^\d+$/.test(port) || Number(port)<1 || Number(port)>65535 || !/^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(path)) throw new ReviewError('The discovery browser is still starting.');
   return 'ws://127.0.0.1:' + port + path;
+}
+
+async function connectBrowser() {
+  const options={timeout:20000,noDefaults:true,maxPageAttachTime:5000};
+  for (let attempt=1; ; attempt++) {
+    try {
+      return await chromium.connectOverCDP(endpoint(),options);
+    } catch (err) {
+      const starting=err.code==='ENOENT' || err instanceof ReviewError || /ECONNREFUSED/.test(err.message);
+      if (starting && attempt<15) {
+        await delay(600);
+        continue;
+      }
+      if (err instanceof ReviewError) throw err;
+      if (starting) throw new ReviewError('Start the discovery browser in the desktop session.');
+      if (/EPERM|EACCES/.test(err.message)) throw new ReviewError('The system denied access to the discovery browser.');
+      if (err.name==='TimeoutError' || /timeout.*exceeded|timed out/i.test(err.message)) throw new ReviewError('The discovery browser timed out. Check its window and retry.');
+      throw new ReviewError('Could not connect to the discovery browser. Check its service log.');
+    }
+  }
 }
 
 async function idOf(context,page) {
@@ -16,78 +38,48 @@ async function idOf(context,page) {
   finally { await session.detach(); }
 }
 
-export async function challenged(page) {
-  const visible = await page.locator('input[type=password]:visible,input[autocomplete=one-time-code]:visible,input[name*=otp i]:visible,iframe[src*="challenge"]:visible,iframe[src*="captcha"]:visible,iframe[title*="captcha" i]:visible').count();
-  if (visible) return true;
-  const heading = await page.locator('h1,h2,[role=heading],title').allTextContents();
-  const body = await page.locator('body').innerText({timeout:1000}).catch(()=>'');
-  return visible > 0 || /captcha|verify (?:that )?you are human|security verification|just a moment|two.factor authentication|multi.factor authentication|enter (?:the |your |a )?(?:verification|security|authentication) code|check your browser|verify your identity/i.test(heading.join(' ')+' '+body.slice(0,6000))
-    || /^(sign in|log in|login)( to|$)/im.test(heading.join('\n')) || /\/(login|signin|mfa|challenge)(?:[/?#]|$)/i.test(page.url());
-}
-
-// Return field labels and constraints only. Never collect existing values.
-function textFields() {
-  return [...document.querySelectorAll('input,textarea')].filter(e => {
-    const kind = e.type.toLowerCase();
-    const label = [e.name,e.id,e.autocomplete,e.placeholder,e.getAttribute('aria-label'),...(e.labels || [])].map(v=>v?.innerText ?? v).join(' ');
-    if(kind==='file') return !e.disabled && /résumé|resume|curriculum.vitae|\bcv\b/i.test(label);
-    return ['textarea','text','email','tel','url'].includes(kind) && !e.disabled && !e.readOnly && e.getClientRects().length &&
-      !/password|passcode|one.time|captcha|verification.code|security.code|social.security|\bssn\b|credit.card|otp|authentication|username/i.test(label);
-  }).map(e => {
-    const label = [...(e.labels || [])].map(l=>l.innerText.trim()).join(' ') || e.getAttribute('aria-label') || e.placeholder || e.name;
-    return {element:e, label, name:e.name, type:e.type, required:e.required, accept:e.accept || ''};
-  }).filter(f=>f.label);
-}
-
-async function fields(page) {
-  const handle = await page.evaluateHandle(textFields);
-  const metadata = await handle.evaluate(items => items.map(({element,...rest})=>rest));
-  const url = new URL(page.url());
-  const signature = createHash('sha256').update(JSON.stringify([url.href,metadata])).digest('hex');
-  return {handle, metadata, signature};
+function discoveryURL(value,action) {
+  const url=new URL(value);
+  if (url.origin!=='https://www.indeed.com' || url.username || url.password ||
+      url.pathname!==(action==='search' ? '/jobs' : '/viewjob'))
+    throw new ReviewError('Open the original Indeed search or listing before resuming.');
+  return url;
 }
 
 export async function operate(browser,req) {
-  const context = browser.contexts()[0];
-  if (req.action==='safe-snapshot') {
-    for(const page of context.pages()) {
-      if(page.url()==='about:blank') continue;
-      if(!page.url().startsWith('https://')) return {clear:false};
-      for(const frame of page.frames()) {
-        if(await challenged(frame)) return {clear:false};
-      }
-    }
-    return {clear:true};
-  }
-  if (req.action==='tabs') {
-    const tabs=[];
-    for (const candidate of context.pages()) {
-      if (!candidate.url().startsWith('https://')) continue;
-      const target=await idOf(context,candidate);
-      tabs.push({target,origin:new URL(candidate.url()).origin,title:await candidate.title()});
-    }
-    return {tabs};
-  }
+  if (!['search','description'].includes(req.action)) throw new ReviewError('Unknown discovery action.');
+  const context=browser.contexts()[0];
   let page, target;
   if (req.target) {
     for (const candidate of context.pages()) {
-      if (await idOf(context,candidate) === req.target) { page=candidate; break; }
+      try {
+        if (await idOf(context,candidate) === req.target) { page=candidate; break; }
+      } catch (err) {
+        if (!candidate.isClosed()) throw err;
+      }
     }
-    if (!page) throw Error('The application tab was closed. Open it again from the dashboard.');
+    if (!page) throw new ReviewError('The linked tab is unavailable. Clear the closed search or detail tab in the dashboard.');
     target=req.target;
   } else {
-    const url=new URL(req.url);
-    if (url.protocol!=='https:' || url.username || url.password) throw Error('Public HTTPS required.');
+    discoveryURL(req.url,req.action);
     page=await context.newPage();
     target=await idOf(context,page);
-    try { await page.goto(req.url,{waitUntil:'domcontentloaded',timeout:45000}); }
-    catch { await page.close(); throw Error('Page navigation failed.'); }
+    try {
+      const response=await page.goto(req.url,{waitUntil:'domcontentloaded',timeout:45000});
+      if (req.action==='description' && [404,410].includes(response?.status()) && page.url()===req.url) {
+        await page.close();
+        return {expired:true};
+      }
+    }
+    catch { await page.close(); throw new ReviewError('Chromium could not load the listing. Check that the employer site opens in the remote desktop, then reopen the opportunity.'); }
   }
-  if (req.action==='open') { await page.bringToFront(); return {target}; }
-  if ((await Promise.all(page.frames().map(frame=>challenged(frame).catch(()=>true)))).some(Boolean)) return {paused:true,target};
-  if (new URL(page.url()).protocol!=='https:') throw Error('Review the page in the browser.');
+  let current;
+  try { current=discoveryURL(page.url(),req.action); }
+  catch { return {paused:true,target}; }
+  if (req.action==='description' && req.url &&
+      current.searchParams.get('jk')!==discoveryURL(req.url,req.action).searchParams.get('jk'))
+    return {paused:true,target};
   if (req.action==='search') {
-    if (!/(^|\.)indeed\.com$/.test(new URL(page.url()).hostname)) throw Error('Review the Indeed redirect in the browser.');
     const cards=await page.locator('[data-jk]').evaluateAll(nodes => {
       const results = new Map();
       for (const n of nodes) {
@@ -105,59 +97,53 @@ export async function operate(browser,req) {
     return {cards};
   }
   if (req.action==='description') {
+    if (await page.getByText(/^this job (?:has expired|is no longer available)[.!]?$/i).count()) {
+      await page.close();
+      return {expired:true};
+    }
     const content=await page.locator('#jobDescriptionText,[data-testid="jobDescriptionText"],[itemprop=description]').first().innerText({timeout:8000}).catch(()=>'');
     if (!content.trim()) return {paused:true,target};
-    const published=await page.locator('script[type="application/ld+json"]').evaluateAll(nodes=>{
+    const dates=await page.locator('script[type="application/ld+json"]').evaluateAll(nodes=>{
       for(const node of nodes) {
         try {
           const data=JSON.parse(node.textContent);
           const posts=Array.isArray(data)?data:(data['@graph'] || [data]);
           const job=posts.find(p=>p?.['@type']==='JobPosting');
-          if(typeof job?.datePosted==='string') return job.datePosted;
+          if(job) return {published:job.datePosted || '',validThrough:job.validThrough || ''};
         } catch { continue; }
       }
-      return '';
+      return {};
     });
-    await page.close();
-    return {description:content.slice(0,50000),published};
-  }
-  const {handle,metadata,signature}=await fields(page);
-  const u=new URL(page.url());
-  if (req.action==='inspect') return {target,origin:u.origin,signature,fields:metadata};
-  if (req.action!=='fill' || signature!==req.signature) throw Error('The page changed. Inspect and approve its fields again.');
-  const inputs=Object.entries(req.answers);
-  for(const index of req.uploads || []) inputs.push([String(index),null]);
-  for (const [index,value] of inputs) {
-    if (!/^\d+$/.test(index) || !metadata[Number(index)] || (value===null ? metadata[Number(index)].type!=='file' : typeof value!=='string' || metadata[Number(index)].type==='file')) throw Error('Invalid reviewed field.');
-    if (value!==null && !value.trim()) continue;
-    if ((await Promise.all(page.frames().map(frame=>challenged(frame).catch(()=>true)))).some(Boolean)) return {paused:true,target};
-    const current=await fields(page);
-    if (current.signature!==signature) throw Error('Form changed. Inspect again.');
-    const field=(await current.handle.evaluateHandle((items,i)=>items[i].element,Number(index))).asElement();
-    if (value===null) {
-      const file=readFileSync(req.resumeFile);
-      if(createHash('sha256').update(file).digest('hex')!==req.resumeHash) throw Error('Résumé changed.');
-      const types={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.txt':'text/plain','.md':'text/markdown'};
-      await field.setInputFiles({name:basename(req.resumeFile),mimeType:types[extname(req.resumeFile).toLowerCase()],buffer:file},{timeout:5000});
-      continue;
+    const apply=await page.locator('a#applyButtonLinkContainer[href],#applyButtonLinkContainer a[href],a[data-testid="indeedApplyButton"][href]').first().getAttribute('href',{timeout:300}).catch(()=>null);
+    let application_url;
+    if (apply) {
+      try {
+        const link=new URL(apply,current);
+        if (link.protocol==='https:' && !link.username && !link.password) application_url=link.href;
+      } catch { /* Keep the canonical posting link. */ }
     }
-    if (!await field.isVisible()) throw Error('Field changed.');
-    await field.fill(value,{timeout:4000});
+    await page.close();
+    const deadline=/^\d{4}-\d{2}-\d{2}$/.test(dates.validThrough) ? dates.validThrough+'T23:59:59Z' : dates.validThrough;
+    if (Date.parse(deadline)<Date.now()) return {expired:true};
+    return {description:content.slice(0,50000),published:dates.published || '',application_url};
   }
-  await page.bringToFront();
-  return {target,filled:true};
+
 }
 
 if (process.argv[1] && import.meta.url === (await import('node:url')).pathToFileURL(process.argv[1]).href) {
   let browser;
   try {
-    const req=JSON.parse(readFileSync(0,'utf8'));
-    browser=await chromium.connectOverCDP(endpoint(),{timeout:5000,noDefaults:true});
-    process.stdout.write(JSON.stringify(await operate(browser,req)));
+    const check=process.argv[2]==='--check';
+    const req=check ? {action:'check'} : JSON.parse(readFileSync(0,'utf8'));
+    browser=await connectBrowser();
+    if (check) console.log('Discovery browser connected.');
+    else process.stdout.write(JSON.stringify(await operate(browser,req)));
   } catch (err) {
     // Browser errors can contain page contents or authentication URLs.
-    const safe=['The application tab was closed. Open it again from the dashboard.','The page changed. Inspect and approve its fields again.','Form changed. Inspect again.','Field changed.'];
-    process.stderr.write(safe.includes(err.message)?err.message:'Browser action unavailable. Check the visible Job Agent browser and inspect the page again.');
+    let message='Discovery browser unavailable. Check the Indeed browser service.';
+    if (err instanceof ReviewError) message=err.message;
+    else if (browser && !browser.isConnected()) message='Lost connection to the discovery browser.';
+    process.stderr.write(message+'\n');
     process.exitCode=1;
   } finally { if(browser) await browser.close(); }
 }

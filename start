@@ -1,7 +1,4 @@
-#!/bin/bash
-set -e
-
-cd /home/nala/job-agent
-
-bin/activate
-bin/node-runtime test/browser-smoke.mjs
+#!/bin/sh
+set -eu
+root=$(dirname "$0")
+exec "$root/bin/activate"
